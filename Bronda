@@ -1,0 +1,252 @@
+# =============================
+# FILE: package.json
+# =============================
+{
+  "name": "bronda-backend",
+  "version": "1.0.0",
+  "main": "src/server.js",
+  "scripts": {
+    "dev": "nodemon src/server.js",
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "body-parser": "^1.20.2",
+    "cors": "^2.8.5",
+    "dotenv": "^16.0.3",
+    "express": "^4.18.2",
+    "jsonwebtoken": "^9.0.0",
+    "pg": "^8.11.0",
+    "pg-hstore": "^2.3.4",
+    "sequelize": "^6.31.1"
+  },
+  "devDependencies": {
+    "nodemon": "^3.0.1"
+  }
+}
+
+# =============================
+# FILE: .gitignore
+# =============================
+node_modules
+.env
+dist
+.DS_Store
+
+# =============================
+# FILE: README.md
+# =============================
+# Bronda Backend
+Simple MVP for service booking platform built with Node.js, Express, Sequelize, PostgreSQL.
+
+# =============================
+# FILE: .env.example
+# =============================
+PORT=4000
+DATABASE_URL=postgres://postgres:password@localhost:5432/bronda_db
+JWT_SECRET=verysecretkey
+
+# =============================
+# FILE: src/server.js
+# =============================
+require('dotenv').config();
+const express = require('express');
+const cors = require('cors');
+const bodyParser = require('body-parser');
+const sequelize = require('./config/database');
+
+const authRoutes = require('./routes/auth');
+const serviceRoutes = require('./routes/services');
+
+const app = express();
+app.use(cors());
+app.use(bodyParser.json());
+
+// Routes
+app.use('/api/auth', authRoutes);
+app.use('/api/services', serviceRoutes);
+
+app.get('/health', (req, res) => res.json({ ok: true }));
+
+const PORT = process.env.PORT || 4000;
+
+async function start() {
+  try {
+    await sequelize.authenticate();
+    console.log("Database connected!");
+
+    await sequelize.sync({ alter: true });
+
+    app.listen(PORT, () => console.log("Server running on port", PORT));
+  } catch (err) {
+    console.error("Failed to start:", err);
+  }
+}
+
+start();
+
+# =============================
+# FILE: src/config/database.js
+# =============================
+const { Sequelize } = require('sequelize');
+require('dotenv').config();
+
+const sequelize = new Sequelize(process.env.DATABASE_URL, {
+  dialect: "postgres",
+  logging: false
+});
+
+module.exports = sequelize;
+
+# =============================
+# FILE: src/models/User.js
+# =============================
+const { DataTypes } = require('sequelize');
+const sequelize = require('../config/database');
+
+const User = sequelize.define('User', {
+  id: { type: DataTypes.UUID, defaultValue: DataTypes.UUIDV4, primaryKey: true },
+  name: { type: DataTypes.STRING },
+  phone: { type: DataTypes.STRING, unique: true },
+  email: { type: DataTypes.STRING },
+  passwordHash: { type: DataTypes.STRING },
+  role: { type: DataTypes.ENUM('user', 'provider', 'admin'), defaultValue: 'user' }
+});
+
+module.exports = User;
+
+# =============================
+# FILE: src/models/Service.js
+# =============================
+const { DataTypes } = require('sequelize');
+const sequelize = require('../config/database');
+
+const Service = sequelize.define('Service', {
+  id: { type: DataTypes.UUID, defaultValue: DataTypes.UUIDV4, primaryKey: true },
+  title: { type: DataTypes.STRING, allowNull: false },
+  category: { type: DataTypes.STRING },
+  description: { type: DataTypes.TEXT },
+  priceCents: { type: DataTypes.INTEGER, defaultValue: 0 },
+  durationMinutes: { type: DataTypes.INTEGER, defaultValue: 30 },
+  images: { type: DataTypes.JSONB }
+});
+
+module.exports = Service;
+
+# =============================
+# FILE: src/controllers/authController.js
+# =============================
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const User = require('../models/User');
+
+exports.register = async (req, res) => {
+  try {
+    const { name, phone, password } = req.body;
+
+    const exists = await User.findOne({ where: { phone } });
+    if (exists) return res.status(400).json({ error: "Phone already exists" });
+const hash = await bcrypt.hash(password, 10);
+    const user = await User.create({ name, phone, passwordHash: hash });
+
+    const token = jwt.sign({ id: user.id }, process.env.JWT_SECRET, { expiresIn: "7d" });
+
+    res.json({ token, user });
+  } catch (err) {
+    res.status(500).json({ error: "Server error", details: err });
+  }
+};
+
+exports.login = async (req, res) => {
+  try {
+    const { phone, password } = req.body;
+
+    const user = await User.findOne({ where: { phone } });
+    if (!user) return res.status(400).json({ error: "User not found" });
+
+    const ok = await bcrypt.compare(password, user.passwordHash);
+    if (!ok) return res.status(400).json({ error: "Incorrect password" });
+
+    const token = jwt.sign({ id: user.id }, process.env.JWT_SECRET, { expiresIn: "7d" });
+
+    res.json({ token, user });
+  } catch (err) {
+    res.status(500).json({ error: "Server error" });
+  }
+};
+
+# =============================
+# FILE: src/controllers/serviceController.js
+# =============================
+const { Op } = require('sequelize');
+const Service = require('../models/Service');
+
+exports.list = async (req, res) => {
+  try {
+    const q = req.query.q || "";
+    const services = await Service.findAll({
+      where: q ? { title: { [Op.iLike]: %${q}% } } : {},
+      limit: 100
+    });
+    res.json({ services });
+  } catch (err) {
+    res.status(500).json({ error: "Server error" });
+  }
+};
+
+exports.get = async (req, res) => {
+  try {
+    const s = await Service.findByPk(req.params.id);
+    if (!s) return res.status(404).json({ error: "Not found" });
+    res.json({ service: s });
+  } catch (err) {
+    res.status(500).json({ error: "Server error" });
+  }
+};
+
+# =============================
+# FILE: src/routes/auth.js
+# =============================
+const express = require('express');
+const router = express.Router();
+const auth = require('../controllers/authController');
+
+router.post('/register', auth.register);
+router.post('/login', auth.login);
+
+module.exports = router;
+
+# =============================
+# FILE: src/routes/services.js
+# =============================
+const express = require('express');
+const router = express.Router();
+const svc = require('../controllers/serviceController');
+
+router.get('/', svc.list);
+router.get('/:id', svc.get);
+
+module.exports = router;
+
+# =============================
+# FILE: src/middleware/auth.js
+# =============================
+const jwt = require('jsonwebtoken');
+const User = require('../models/User');
+
+module.exports = async (req, res, next) => {
+  const header = req.headers.authorization;
+  if (!header) return res.status(401).json({ error: "No token" });
+
+  const token = header.split(" ")[1];
+  try {
+    const data = jwt.verify(token, process.env.JWT_SECRET);
+    const user = await User.findByPk(data.id);
+    if (!user) return res.status(401).json({ error: "Invalid user" });
+
+    req.user = user;
+    next();
+  } catch (err) {
+    res.status(401).json({ error: "Invalid token" });
+  }
+};
